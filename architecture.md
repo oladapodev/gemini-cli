@@ -1,43 +1,46 @@
 # Multi-Model Provider Support — Architecture
 
-## Findings from the repo
-- `config.ts` + `contentGenerator.ts` are the main integration points.
-- Auth is tightly coupled: `AuthType` is only Google/Vertex/Gateway, and client creation funnels through `createContentGenerator(...)`.
-- Request/response types import from `@google/genai`.
-- `getBaseLlmClient()` and `modelRouterService` route only Gemini-branded models.
-- Config schema is Google-centric; no OpenAI-compatible/adapter concept exists.
+Problem
+Existing Gemini CLI model path is built around Google GenAI (“@google/genai”) types and auth. That prevents:
+- Using OpenAI directly
+- Using ChatGPT Codex/Claude/third-party subscriptions
+- Pointing the tool at a local OpenAI-compatible endpoint (Ollama, LM Studio, vLLM)
 
-## Plan
-Introduce a provider layer without breaking existing Google-first behavior.
+Approach
+Introduce a “ModelProviderAdapter” layer so routing, tool call generation, and auth are provider-aware.
 
-### 1. Provider enum + config
-Add a `llmProvider` config field:
-- google (existing default)
-- openai
-- anthropic
-- openai-compatible
+Key abstractions
+- ProviderId enum: google | openai | anthropic | openai-compatible
+- ProviderConfig: includes defaults such as baseUrl, model id, apiKey handling, allowedCapabilities
+- ChatRequest / ChatResponse: cross-vendor normalized shapes
 
-Keep Google as default. Unknown/empty values fall back to Google to preserve existing behavior.
+Where to plug in
+- packages/core/src/config/models.ts — extend ModelDefinition family/provider fields
+- packages/core/src/services/modelConfigService.ts — no hard provider requirement
+- Add packages/core/src/providers/ with per-vendor adapters
+- packages/core/src/services/llmClient.facade.ts (new) and config.getBaseLlmClient() to select adapter
 
-### 2. Adapters
-Create `packages/core/src/providers/` with:
-- base adapter contract (generateContentStream, generateContent, countTokens)
-- google adapter that wraps current code path
-- openai adapter using `openai` npm package, mapped to model names
-- anthropic adapter using `@anthropic-ai/sdk`, mapped to model names
-- openai-compatible adapter used for Ollama/LM Studio/vLLM
+Auth model
+Google: existing Application Default Credentials / API key fallback
+OpenAI: OPENAI_API_KEY / config.apiKey
+Anthropic: ANTHROPIC_API_KEY / config.apiKey
+OpenAI-compatible: provider apiKey + baseUrl
 
-### 3. Auth model
-Per-provider auth config:
-- google: existing `authType` + gemini/vertex logic
-- openai: requires API key, source order: config > OPENAI_API_KEY
-- anthropic: requires API key, source order: config > ANTHROPIC_API_KEY
-- openai-compatible: baseUrl + apiKey
+UI/Interactive setup
+Interactive CLI flow for key management:
+- provider select menu (ink UI dialog)
+- key input with masked entry
+- connection test against provider endpoint
+- validation feedback (success/error per provider)
+- persistent storage via env vars
+  - OPENAI_API_KEY
+  - ANTHROPIC_API_KEY
+  - OPENAI_COMPATIBLE_API_KEY
+  - OPENAI_COMPATIBLE_BASE_URL
+  - GOOGLE_GEMINI_API_KEY (renamed from GEMINI_API_KEY to be explicit)
+- provider status tab in settings dialog showing configured providers
 
-### 4. Normalized shapes
-Keep `ContentGenerator` as the stable contract. Convert to/from vendor request/response formats inside each adapter.
-
-## accepts trade-offs
-- Function calling parity is limited to common denominator first.
-- Tool use on OpenAI/Anthropic is guarded by config/proxy helpers.
-- No breaking changes for existing Google users.
+Risk calibration
+- Function calling / JSON mode differs between OpenAI and Anthropic; scope first to chat/text + tool use subsets known to be safe.
+- Keep provider selection config-driven and explicit to avoid hidden fallback surprises.
+- Interactive UI must be cancellable and not block CI/non-interactive flows.
